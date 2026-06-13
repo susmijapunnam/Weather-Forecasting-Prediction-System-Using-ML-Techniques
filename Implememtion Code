@@ -1,0 +1,175 @@
+1.UPLOAD THE DATASET INTO DRIVE
+from google.colab import drive
+drive.mount('/content/drive')
+
+2.IMPORT LIBARIES
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score, RandomizedSearchCV
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.svm import SVC
+from sklearn.metrics import classification_report, roc_auc_score, ConfusionMatrixDisplay
+from sklearn.inspection import permutation_importance
+from scipy.stats import randint, uniform
+
+
+3.LOAD THE DATASET
+df = pd.read_excel("/Users/sanjayduduka/Weather Pred/Data/weatherHistory.csv.xlsx", nrows=50000)
+df.head()
+
+
+4.REMOVE DUPLICATED
+df = df.drop_duplicates()
+df = df.drop(['Daily Summary'], axis=1)
+df['Formatted Date'] = pd.to_datetime(df['Formatted Date'], errors='coerce')
+if not pd.api.types.is_datetime64_any_dtype(df['Formatted Date']):
+    df['Formatted Date'] = pd.to_datetime(df['Formatted Date'], errors='coerce', utc=True)
+df['month'] = df['Formatted Date'].dt.month
+df['day'] = df['Formatted Date'].dt.day
+df['hour'] = df['Formatted Date'].dt.hour
+df = df.drop('Formatted Date', axis=1)
+y = df['Precip Type']
+X = df.drop([
+    'Precip Type',
+    'Temperature (C)',
+    'Apparent Temperature (C)'
+], axis=1)
+num_cols = X.select_dtypes(include=['int64', 'float64']).columns
+cat_cols = X.select_dtypes(include=['object']).columns
+num_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler())
+])
+cat_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('encoder', OneHotEncoder(handle_unknown='ignore'))
+])
+preprocessor = ColumnTransformer([
+    ('num', num_pipeline, num_cols),
+    ('cat', cat_pipeline, cat_cols)
+])
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y,
+    test_size=0.2,
+    stratify=y,
+    random_state=42
+)
+
+
+
+5.PREPROCESS THE MODELS
+rf_pipeline = Pipeline([
+    ('prep', preprocessor),
+    ('model', RandomForestClassifier(random_state=42))
+])
+gb_pipeline = Pipeline([
+    ('prep', preprocessor),
+    ('model', GradientBoostingClassifier(random_state=42))
+])
+svc_pipeline = Pipeline([
+    ('prep', preprocessor),
+    ('model', SVC(probability=True))
+])
+
+
+6.TRAIN MODELS
+rf_params = {
+    'model__n_estimators': randint(50, 200),
+    'model__max_depth': randint(5, 20),
+    'model__min_samples_split': randint(2, 10)
+}
+gb_params = {
+    'model__n_estimators': randint(50, 200),
+    'model__learning_rate': uniform(0.01, 0.2),
+    'model__max_depth': randint(2, 5)
+}
+svc_params = {
+    'model__C': uniform(0.1, 10),
+    'model__gamma': ['scale', 'auto'],
+    'model__kernel': ['rbf', 'poly']
+}
+rf_search = RandomizedSearchCV(
+    rf_pipeline, rf_params,
+    n_iter=15, cv=5,
+    scoring='roc_auc',
+    n_jobs=-1, random_state=42
+)
+gb_search = RandomizedSearchCV(
+    gb_pipeline, gb_params,
+    n_iter=15, cv=5,
+    scoring='roc_auc',
+    n_jobs=-1, random_state=42
+)
+svc_search = RandomizedSearchCV(
+    svc_pipeline, svc_params,
+    n_iter=15, cv=5,
+    scoring='roc_auc',
+    n_jobs=-1, random_state=42
+)
+rf_search.fit(X_train, y_train)
+gb_search.fit(X_train, y_train)
+svc_search.fit(X_train, y_train)
+7.RESULTS
+results = {
+    "Random Forest": rf_search.best_score_,
+    "Gradient Boosting": gb_search.best_score_,
+    "SVC": svc_search.best_score_
+}
+results_df = pd.DataFrame(list(results.items()), columns=["Model", "ROC_AUC"])
+results_df = results_df.sort_values(by="ROC_AUC", ascending=False)
+print(results_df)
+
+
+8.MODELS COMPARISION
+plt.figure(figsize=(8,5))
+plt.bar(results_df["Model"], results_df["ROC_AUC"])
+plt.title("Model Comparison (After Tuning)")
+plt.xlabel("Models")
+plt.ylabel("ROC AUC")
+plt.xticks(rotation=20)
+plt.tight_layout()
+plt.show()
+9.SELECT BEST MODELS 
+best_model = max(
+    [rf_search, gb_search, svc_search],
+    key=lambda x: x.best_score_
+).best_estimator_
+
+print("Best Model Selected")
+best_model.fit(X_train, y_train)
+y_pred = best_model.predict(X_test)
+y_proba = best_model.predict_proba(X_test)[:, 1]
+print("Final ROC AUC:", roc_auc_score(y_test, y_proba))
+print(classification_report(y_test, y_pred))
+ConfusionMatrixDisplay.from_estimator(best_model, X_test, y_test)
+plt.show()
+
+
+10.RESULTS COMPARISION
+result = permutation_importance(
+    best_model,
+    X_test,
+    y_test,
+    n_repeats=10,
+    random_state=42,
+    scoring='roc_auc'
+)
+feat_imp = pd.DataFrame({
+    "Feature": X.columns,
+    "Importance": result.importances_mean
+}).sort_values(by="Importance", ascending=False)
+top = feat_imp.head(10)
+plt.figure(figsize=(10,6))
+plt.barh(top["Feature"], top["Importance"])
+plt.gca().invert_yaxis()
+plt.title("Top Feature Importance")
+plt.xlabel("Importance")
+plt.ylabel("Features")
+plt.tight_layout()
+plt.show()
